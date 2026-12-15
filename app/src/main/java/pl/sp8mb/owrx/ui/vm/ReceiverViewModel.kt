@@ -382,6 +382,27 @@ class ReceiverViewModel @Inject constructor(
         .map { it.allowCenterFreqChanges }
         .stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
+    /** Środek pasma z profilu, gdy bieżący jest przesunięty (null = nieprzesunięty). */
+    val homeCenter: StateFlow<Long?> = combine(session.radioConfig, session.profileRanges) { cfg, ranges ->
+        ranges[cfg.fullProfileId]?.first?.takeIf { it != cfg.centerFreq }
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    /** Płynne przewijanie: przesuń pasmo SDR. Stację utrzymuje OwrxSession. */
+    fun scrollCenter(freqHz: Long): Boolean {
+        val cfg = session.radioConfig.value
+        val half = (cfg.sampRate ?: return false) / 2
+        if (!cfg.allowCenterFreqChanges) return false
+        session.setCenterFrequency(freqHz)
+        // komunikat dopiero, gdy serwer potwierdzi nowy środek
+        viewModelScope.launch {
+            kotlinx.coroutines.withTimeoutOrNull(4000) {
+                session.radioConfig.first { it.centerFreq == freqHz }
+            } ?: return@launch
+            ioMessage.value = "Pasmo: %.3f–%.3f MHz".format((freqHz - half) / 1e6, (freqHz + half) / 1e6)
+        }
+        return true
+    }
+
     /** Move the SDR centre frequency so [freqHz] becomes tunable. */
     fun moveCenter(freqHz: Long) {
         session.setCenterFrequency(freqHz)

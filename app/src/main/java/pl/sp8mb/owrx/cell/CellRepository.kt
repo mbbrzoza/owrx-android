@@ -20,7 +20,22 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /** [mod] = nazwa trybu na serwerze; meta przychodzi z protocol = [name]. */
-enum class CellTech(val mod: String) { LTE("lte"), GSM("gsm") }
+enum class CellTech(val mod: String, private val downlinkMhz: List<ClosedFloatingPointRange<Double>>) {
+    // zgrubnie: pasma komórkowe w dół; LTE 420–470 MHz pominięte, bo to głównie TETRA/PMR
+    LTE("lte", listOf(617.0..960.0, 1427.0..1518.0, 1805.0..1995.0, 2110.0..2200.0, 2300.0..2690.0, 3400.0..3800.0)),
+    GSM("gsm", listOf(460.4..467.6, 488.8..496.0, 869.0..894.0, 917.0..960.0, 1805.0..1880.0, 1930.0..1990.0));
+
+    /** Czy w paśmie o danym środku i szerokości można spodziewać się tej techniki. */
+    fun fits(centerHz: Long, rate: Int = 0): Boolean {
+        val lo = (centerHz - rate / 2) / 1e6
+        val hi = (centerHz + rate / 2) / 1e6
+        return downlinkMhz.any { lo <= it.endInclusive && hi >= it.start }
+    }
+
+    companion object {
+        fun ofMod(mod: String?): CellTech? = entries.firstOrNull { it.mod == mod }
+    }
+}
 
 data class CellLine(val text: String, val color: LogColor = LogColor.NORMAL)
 

@@ -18,9 +18,107 @@ import android.view.View
  */
 class WaterfallView(context: Context) : View(context) {
 
-    /** Set from the radio config. */
     var centerFreq: Long = 0
+        private set
     var sampRate: Int = 0
+        private set
+
+    /** Przeciąganie za krawędź przesuwa środek pasma SDR (dla wszystkich słuchaczy!). */
+    var smoothScroll = false
+        set(value) {
+            field = value
+            if (!value) settle()
+        }
+
+    /** Prośba o nowy środek pasma; false = niemożliwe. Potwierdzeniem jest [setBand]. */
+    var onMoveCenter: ((Long) -> Boolean)? = null
+    var onMoveCenterFailed: (() -> Unit)? = null
+
+    private var dragging = false
+    private var hopPending = false
+    private var lastHopAt = 0L
+    private var skipFramesUntil = 0L
+    private val hopTimeout = Runnable {
+        if (hopPending) {
+            hopPending = false
+            clampView()
+            onMoveCenterFailed?.invoke()
+        }
+    }
+    private val settleLater = Runnable { settle() }
+
+    /**
+     * Pasmo z konfiguracji serwera. Przy samym przesunięciu środka historia i widok zostają na
+     * swoich prawdziwych częstotliwościach; przy innym paśmie wodospad startuje od zera.
+     */
+    fun setBand(center: Long, rate: Int) {
+        if (center == centerFreq && rate == sampRate) return
+        val shift = if (rate > 0 && rate == sampRate && centerFreq > 0) (center - centerFreq).toDouble() / rate else null
+        val overlaps = shift != null && kotlin.math.abs(shift) < 1.0
+        centerFreq = center
+        sampRate = rate
+        if (overlaps) {
+            shiftHistory(shift!!)
+            if (hopPending || dragging) {
+                viewStart -= shift.toFloat()
+                viewEnd -= shift.toFloat()
+            }
+        } else {
+            rowPointer = 0
+            rowsFilled = 0
+        }
+        lastFrame = FloatArray(0)
+        // ramki sprzed faktycznego przestrojenia tunera trafiłyby na złe częstotliwości
+        skipFramesUntil = android.os.SystemClock.elapsedRealtime() + RETUNE_SKIP_MS
+        hopPending = false
+        removeCallbacks(hopTimeout)
+        if (!dragging) clampView()
+        invalidate()
+    }
+
+    private fun shiftHistory(shift: Double) {
+        val old = bitmap ?: return
+        val moved = Bitmap.createBitmap(old.width, old.height, Bitmap.Config.ARGB_8888)
+        Canvas(moved).drawBitmap(old, (-shift * old.width).toInt().toFloat(), 0f, null)
+        bitmap = moved
+        old.recycle()
+    }
+
+    private fun clampView() {
+        val span = (viewEnd - viewStart).coerceAtMost(1f)
+        viewStart = viewStart.coerceIn(0f, 1f - span)
+        viewEnd = viewStart + span
+        invalidate()
+    }
+
+    private fun tryHop(): Boolean {
+        if (!smoothScroll || hopPending || sampRate == 0) return false
+        val target = BandHop.target(viewStart.toDouble(), viewEnd.toDouble(), centerFreq, sampRate, dragging)
+            ?: return false
+        val now = android.os.SystemClock.elapsedRealtime()
+        val wait = lastHopAt + MIN_HOP_INTERVAL_MS - now
+        if (wait > 0) {
+            removeCallbacks(settleLater)
+            postDelayed(settleLater, wait)
+            return true
+        }
+        if (onMoveCenter?.invoke(target) != true) return false
+        lastHopAt = now
+        hopPending = true
+        postDelayed(hopTimeout, HOP_TIMEOUT_MS)
+        return true
+    }
+
+    /** Po puszczeniu palca: dokończ przeskok albo wróć do krawędzi pasma. */
+    private fun settle() {
+        if (!tryHop() && !hopPending && !dragging) clampView()
+    }
+
+    override fun onDetachedFromWindow() {
+        removeCallbacks(hopTimeout)
+        removeCallbacks(settleLater)
+        super.onDetachedFromWindow()
+    }
 
     /** Current passband for the overlay (absolute Hz). */
     var tunedFreq: Long = 0
@@ -101,6 +199,7 @@ class WaterfallView(context: Context) : View(context) {
 
     fun addFrame(frame: FloatArray) {
         if (frame.isEmpty()) return
+        if (android.os.SystemClock.elapsedRealtime() < skipFramesUntil) return
         lastFrame = frame
         ensureBitmap()
         val bm = bitmap ?: return
@@ -267,19 +366,18 @@ class WaterfallView(context: Context) : View(context) {
         val frame = lastFrame
         if (frame.isEmpty()) return
         val n = frame.size
-        val startBin = (viewStart * n).toInt().coerceIn(0, n - 2)
-        val endBin = (viewEnd * n).toInt().coerceIn(startBin + 1, n)
-        val bins = endBin - startBin
-        var prevX = 0f
+        val span = viewEnd - viewStart
+        var prevX = -1f
         var prevY = h.toFloat()
         for (x in 0 until w) {
-            val from = startBin + (x.toLong() * bins / w).toInt()
-            val to = (startBin + ((x + 1).toLong() * bins / w).toInt()).coerceAtMost(endBin).coerceAtLeast(from + 1)
+            val from = ((viewStart + x.toFloat() / w * span) * n).let { kotlin.math.floor(it).toInt() }
+            if (from < 0 || from >= n) continue   // poza odbieranym pasmem
+            val to = ((viewStart + (x + 1f) / w * span) * n).toInt().coerceIn(from + 1, n)
             var v = frame[from]
             for (i in from + 1 until to) if (frame[i] > v) v = frame[i]
             val t = ((v - minDb) / (maxDb - minDb)).coerceIn(0f, 1f)
             val y = h - t * h
-            if (x > 0) canvas.drawLine(prevX, prevY, x.toFloat(), y, spectrumPaint)
+            if (prevX >= 0f) canvas.drawLine(prevX, prevY, x.toFloat(), y, spectrumPaint)
             prevX = x.toFloat()
             prevY = y
         }
@@ -287,15 +385,21 @@ class WaterfallView(context: Context) : View(context) {
 
     private fun drawWaterfall(canvas: Canvas, w: Int, top: Int, h: Int) {
         val bm = bitmap ?: return
-        val sx0 = (viewStart * bmWidth).toInt().coerceIn(0, bmWidth - 1)
-        val sx1 = (viewEnd * bmWidth).toInt().coerceIn(sx0 + 1, bmWidth)
+        // część widoku leżąca w odbieranym paśmie (przy wyjeździe za krawędź reszta zostaje pusta)
+        val vis0 = viewStart.coerceAtLeast(0f)
+        val vis1 = viewEnd.coerceAtMost(1f)
+        if (vis1 <= vis0) return
+        val sx0 = (vis0 * bmWidth).toInt().coerceIn(0, bmWidth - 1)
+        val sx1 = (vis1 * bmWidth).toInt().coerceIn(sx0 + 1, bmWidth)
+        val dx0 = ((vis0 - viewStart) / (viewEnd - viewStart) * w).toInt()
+        val dx1 = ((vis1 - viewStart) / (viewEnd - viewStart) * w).toInt()
 
         // newest rows first: draw slice [0..rowPointer) below slice [rowPointer..rowsFilled)
         val newest = rowPointer
         if (newest > 0) {
             srcRect.set(sx0, 0, sx1, newest)
             val sliceH = (newest.toFloat() / WATERFALL_ROWS * h).toInt()
-            dstRect.set(0, top, w, top + sliceH)
+            dstRect.set(dx0, top, dx1, top + sliceH)
             // draw newest slice flipped so latest row is at the top of the waterfall
             canvas.save()
             canvas.scale(1f, -1f, 0f, top + sliceH / 2f)
@@ -307,7 +411,7 @@ class WaterfallView(context: Context) : View(context) {
             srcRect.set(sx0, newest, sx1, rowsFilled)
             val offsetY = top + (newest.toFloat() / WATERFALL_ROWS * h).toInt()
             val sliceH = (older.toFloat() / WATERFALL_ROWS * h).toInt()
-            dstRect.set(0, offsetY, w, offsetY + sliceH)
+            dstRect.set(dx0, offsetY, dx1, offsetY + sliceH)
             canvas.save()
             canvas.scale(1f, -1f, 0f, offsetY + sliceH / 2f)
             canvas.drawBitmap(bm, srcRect, dstRect, bmPaint)
@@ -376,10 +480,13 @@ class WaterfallView(context: Context) : View(context) {
 
         override fun onScroll(e1: MotionEvent?, e2: MotionEvent, dx: Float, dy: Float): Boolean {
             val span = viewEnd - viewStart
-            if (span >= 1f) return false
+            if (span >= 1f && !smoothScroll) return false
+            val over = if (smoothScroll) (BandHop.MAX_OVERPAN * span).toFloat() else 0f
             val shift = dx / width * span
-            viewStart = (viewStart + shift).coerceIn(0f, 1f - span)
+            dragging = true
+            viewStart = (viewStart + shift).coerceIn(-over, 1f - span + over)
             viewEnd = viewStart + span
+            tryHop()
             invalidate()
             return true
         }
@@ -396,6 +503,10 @@ class WaterfallView(context: Context) : View(context) {
     override fun onTouchEvent(event: MotionEvent): Boolean {
         scaleDetector.onTouchEvent(event)
         if (!scaleDetector.isInProgress) gestureDetector.onTouchEvent(event)
+        if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
+            dragging = false
+            settle()
+        }
         return true
     }
 
@@ -404,5 +515,8 @@ class WaterfallView(context: Context) : View(context) {
         const val MAX_BITMAP_WIDTH = 2048
         const val SPECTRUM_FRACTION = 0.25f
         const val MIN_SPAN = 0.02f
+        private const val MIN_HOP_INTERVAL_MS = 1500L
+        private const val HOP_TIMEOUT_MS = 4000L
+        private const val RETUNE_SKIP_MS = 350L
     }
 }

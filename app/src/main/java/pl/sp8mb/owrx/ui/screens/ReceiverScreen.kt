@@ -82,6 +82,11 @@ fun ReceiverScreen(onOpenCells: () -> Unit = {}, vm: ReceiverViewModel = hiltVie
     var showChat by remember { mutableStateOf(false) }
     var showDigi by remember { mutableStateOf(false) }
     var waterfall by remember { mutableStateOf<WaterfallView?>(null) }
+    // celowo niezapamiętywane między uruchomieniami: przestraja odbiornik wszystkim
+    var smoothScroll by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    val canShift by vm.canMoveCenter.collectAsState()
+    val homeCenter by vm.homeCenter.collectAsState()
+    LaunchedEffect(waterfall, smoothScroll, canShift) { waterfall?.smoothScroll = smoothScroll && canShift }
 
     // Panel digi pokazuj zawsze gdy digimode staje się aktywny — niezależnie czy włączono
     // go z pickera DIGI, zakładki na wodospadzie czy ulubionych. „Ukryj" nadal działa
@@ -95,8 +100,7 @@ fun ReceiverScreen(onOpenCells: () -> Unit = {}, vm: ReceiverViewModel = hiltVie
     }
     LaunchedEffect(config.centerFreq, config.sampRate, tunedFreq, desired, bookmarks, favorites, waterfall) {
         waterfall?.let { v ->
-            v.centerFreq = config.centerFreq ?: 0
-            v.sampRate = config.sampRate ?: 0
+            v.setBand(config.centerFreq ?: 0, config.sampRate ?: 0)
             v.passbandLow = desired.lowCut ?: -6000
             v.passbandHigh = desired.highCut ?: 6000
             // server bookmarks merged with our favorites (server wins on same freq),
@@ -204,7 +208,9 @@ fun ReceiverScreen(onOpenCells: () -> Unit = {}, vm: ReceiverViewModel = hiltVie
             }
 
             // ── LTE/GSM: skrót ostatniej komórki, tap = pełny panel ──
-            CellTech.entries.firstOrNull { it.mod == currentMod }?.let { tech ->
+            CellTech.ofMod(currentMod)?.let { tech ->
+                // tryb włączony ręcznie poza pasmem: krótka wskazówka zamiast wyników analizy
+                val inBand = tech.fits(tunedFreq) || tech == CellTech.LTE
                 val cells by vm.cells.state(tech).collectAsState()
                 Column(
                     modifier = Modifier
@@ -213,21 +219,24 @@ fun ReceiverScreen(onOpenCells: () -> Unit = {}, vm: ReceiverViewModel = hiltVie
                         .clickable(onClick = onOpenCells)
                         .padding(horizontal = 12.dp, vertical = 4.dp),
                 ) {
-                    cells.headline?.let {
+                    if (inBand) cells.headline?.let {
                         Text("📶 $it", style = MaterialTheme.typography.bodyMedium, fontFamily = FontFamily.Monospace)
                     }
                     Text(
-                        "${tech.name}: ${cells.status}  ›",
+                        if (inBand) "${tech.name}: ${cells.status}  ›" else "Tryb ${tech.name} jest włączony, ale to nie jest pasmo ${tech.name}  ›",
                         style = MaterialTheme.typography.bodySmall,
-                        color = logColor(cells.statusColor),
+                        color = logColor(if (inBand) cells.statusColor else pl.sp8mb.owrx.tetra.LogColor.YELLOW),
                     )
                 }
             }
 
             // ── frequency scale + waterfall ──
+            Box(modifier = Modifier.fillMaxWidth().weight(1f)) {
             AndroidView(
                 factory = { ctx ->
                     WaterfallView(ctx).also { v ->
+                        v.onMoveCenter = vm::scrollCenter
+                        v.onMoveCenterFailed = { vm.ioMessage.value = "Serwer nie przesunął pasma (magic key?)" }
                         v.onTune = { freq -> vm.tune(freq) }
                         v.onTagTap = { tag ->
                             vm.tune(tag.freq)
@@ -236,10 +245,21 @@ fun ReceiverScreen(onOpenCells: () -> Unit = {}, vm: ReceiverViewModel = hiltVie
                         waterfall = v
                     }
                 },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f),
+                modifier = Modifier.fillMaxSize(),
             )
+                // płynne przewijanie za krawędź pasma — tylko gdy serwer pozwala zmieniać środek
+                if (canShift) Row(
+                    modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OverlayButton("⇆ płynnie", smoothScroll) {
+                        smoothScroll = !smoothScroll
+                        if (smoothScroll) vm.ioMessage.value =
+                            "Przewijanie za krawędź pasma przestraja odbiornik wszystkim słuchaczom"
+                    }
+                    homeCenter?.let { home -> OverlayButton("⟲ pasmo profilu", false) { vm.scrollCenter(home) } }
+                }
+            }
 
             // ── tuning steps ──
             Row(
@@ -653,6 +673,17 @@ fun ReceiverScreen(onOpenCells: () -> Unit = {}, vm: ReceiverViewModel = hiltVie
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun OverlayButton(text: String, active: Boolean, onClick: () -> Unit) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(14.dp),
+        color = if (active) Color(0xE02F6FA8) else Color(0xB02A3340),
+    ) {
+        Text(text, style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp))
     }
 }
 

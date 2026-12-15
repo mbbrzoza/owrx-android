@@ -249,6 +249,34 @@ class OwrxSession @Inject constructor(
         send(ClientCommand.dspParams(params))
     }
 
+    /**
+     * Serwer przesunął środek pasma (my albo inny słuchacz), a offset jest względem środka:
+     * zostań na tej samej stacji, a gdy wypadła z pasma — przy najbliższej krawędzi.
+     */
+    private fun keepStationAfterShift(before: RadioConfig, now: RadioConfig) {
+        val old = before.centerFreq ?: return
+        val new = now.centerFreq ?: return
+        if (old == new) return
+        val offset = _desired.value.offsetFreq ?: before.startOffsetFreq ?: return
+        val edge = ((now.sampRate ?: return) * 0.48).toLong()
+        setDsp(offsetFreq = (old + offset - new).coerceIn(-edge, edge).toInt())
+    }
+
+    /**
+     * Tryb LTE/GSM nie przechodzi na profil spoza pasm komórkowych (ani po zmianie profilu, ani
+     * z zapamiętanego stanu) — serwer bez końca szukałby tam komórek. Wraca tryb startowy profilu.
+     */
+    private fun dropStaleCellMode(now: RadioConfig) {
+        val tech = pl.sp8mb.owrx.cell.CellTech.ofMod(_desired.value.mod) ?: return
+        val center = now.centerFreq ?: return
+        if (now.startMod == tech.mod || tech.fits(center, now.sampRate ?: 0)) return
+        _desired.value = _desired.value.copy(mod = null, lowCut = null, highCut = null)
+        if (pendingReplay) return   // świeże połączenie: serwer sam startuje z trybem profilu
+        val mod = now.startMod ?: "nfm"
+        val info = _modes.value.firstOrNull { it.modulation == mod }
+        setDsp(mod = mod, lowCut = info?.lowCut, highCut = info?.highCut)
+    }
+
     private fun formatDigiMessage(value: kotlinx.serialization.json.JsonElement): String? {
         val o = value as? JsonObject ?: return value.toString().take(200)
         fun s(k: String) = (o[k] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull
@@ -393,16 +421,23 @@ class OwrxSession @Inject constructor(
         }
     }
 
-    private fun handleMessage(text: String) {
+    internal fun handleMessage(text: String) {
         when (val msg = MessageParser.parse(text)) {
             is ServerMessage.Config -> {
-                val merged = _radioConfig.value.merge(msg.value)
+                val before = _radioConfig.value
+                val merged = before.merge(msg.value)
+                val profileChange = "profile_id" in msg.value || "sdr_id" in msg.value
+                if (before.fullProfileId != merged.fullProfileId) dropStaleCellMode(merged)
                 _radioConfig.value = merged
+                if (!profileChange && !pendingReplay) keepStationAfterShift(before, merged)
                 fftDecoder.compression = merged.fftCompression
                 audioDecoder.compression = merged.audioCompression
                 hdAudioDecoder.compression = merged.audioCompression
                 val pid = merged.fullProfileId
-                if (pid != null && merged.centerFreq != null && merged.sampRate != null) {
+                // przesunięty środek (setfrequency) to nie zakres profilu — nie ucz się go
+                if (pid != null && merged.centerFreq != null && merged.sampRate != null &&
+                    (profileChange || pid !in _profileRanges.value)
+                ) {
                     _profileRanges.value = _profileRanges.value + (pid to (merged.centerFreq to merged.sampRate))
                 }
                 if (pendingReplay) {

@@ -12,12 +12,18 @@ przy zgaszonym ekranie, a zerwanie LTE wymaga ręcznego odświeżania.
 > (obsługuje basic auth nginx). To czysty klient — nie zawiera ani nie obchodzi
 > żadnego szyfrowania.
 
+**Pobierz APK:** [najnowsze wydanie](https://github.com/mbbrzoza/owrx-android/releases/latest) — `arm64-v8a` dla większości telefonów, `universal` gdy nie masz pewności.
+
 ## Funkcje
 
 ### Odbiornik
 - **Wodospad + widmo** z podziałką częstotliwości w stylu OpenWebRX: pinch-zoom,
   przesuwanie, tap = strojenie. Tagi zakładek nad skalą (w dwóch rzędach, gdy
   gęsto), auto-poziomy kolorów z percentyli.
+- **Płynne przewijanie** („⇆ płynnie” na wodospadzie, gdy serwer pozwala zmieniać środek;
+  magic key w ustawieniach serwera): przeciągnięcie za krawędź pasma przesuwa środek SDR,
+  a historia i strojona stacja zostają na swoich częstotliwościach. Przestraja odbiornik
+  wszystkim słuchaczom, więc jest domyślnie wyłączone.
 - **Cyfrowy odczyt częstotliwości** — tap otwiera wpisanie MHz; jeśli częstotliwość
   jest poza bieżącym pasmem, aplikacja sama przeskakuje do profilu, który ją
   pokrywa (z wyuczonych zakresów), albo przesuwa środek SDR (`setfrequency`,
