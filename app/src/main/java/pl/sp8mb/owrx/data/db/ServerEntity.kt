@@ -22,28 +22,41 @@ data class ServerEntity(
     /** magic key for center-frequency changes (server's magic_key setting) */
     val magicKey: String? = null,
 ) {
-    fun wsUrl(): String {
-        val a = address.trim()
-        return when {
-            a.startsWith("ws://") || a.startsWith("wss://") -> a
-            a.startsWith("https://") -> "wss://" + a.removePrefix("https://").removeSuffix("/") + "/ws/"
-            a.startsWith("http://") -> "ws://" + a.removePrefix("http://").removeSuffix("/") + "/ws/"
-            a.endsWith(":443") -> "wss://$a/ws/"            // jawny port HTTPS -> TLS
-            a.contains(":") -> "ws://$a/ws/"                // host:port (lokalny OWRX) -> cleartext
-            else -> "wss://$a/ws/"                          // sama domena -> TLS (np. sdr.inter1.pl)
-        }
-    }
+    fun wsUrl(): String = ServerAddress.parse(address).let { (if (it.tls) "wss://" else "ws://") + it.base + "/ws/" }
 
     /** Base http(s) URL of the same server. */
-    fun httpUrl(): String {
-        val a = address.trim()
-        return when {
-            a.startsWith("ws://") -> "http://" + a.removePrefix("ws://").removeSuffix("/ws/").removeSuffix("/")
-            a.startsWith("wss://") -> "https://" + a.removePrefix("wss://").removeSuffix("/ws/").removeSuffix("/")
-            a.startsWith("http://") || a.startsWith("https://") -> a.removeSuffix("/")
-            a.endsWith(":443") -> "https://$a"
-            a.contains(":") -> "http://$a"
-            else -> "https://$a"
+    fun httpUrl(): String = ServerAddress.parse(address).let { (if (it.tls) "https://" else "http://") + it.base }
+}
+
+/** Adres wpisany przez użytkownika → TLS tak/nie + "host[:port][/ścieżka]" bez końcowego "/". */
+internal data class ServerAddress(val tls: Boolean, val base: String) {
+    companion object {
+        private val SCHEME = Regex("^(wss?|https?)://", RegexOption.IGNORE_CASE)
+        private val IPV4 = Regex("""\d{1,3}(\.\d{1,3}){3}""")
+
+        fun parse(raw: String): ServerAddress {
+            // klawiatury telefonów lubią wstawić spację albo wielką literę ("Http://")
+            val a = raw.filterNot { it.isWhitespace() }
+            val scheme = SCHEME.find(a)
+            val base = a.substring(scheme?.range?.let { it.last + 1 } ?: 0)
+                .substringBefore('#').substringBefore('?')   // link skopiowany z przeglądarki (#freq=…,mod=…)
+                .trimEnd('/').removeSuffix("/ws").trimEnd('/')
+            val tls = when (scheme?.groupValues?.get(1)?.lowercase()) {
+                "wss", "https" -> true
+                "ws", "http" -> false
+                else -> guessTls(base.substringBefore('/'))
+            }
+            return ServerAddress(tls, base)
+        }
+
+        private fun guessTls(hostPort: String): Boolean {
+            if (hostPort.endsWith(":443")) return true
+            if (hostPort.contains(':')) return false          // host:port -> cleartext OWRX
+            val host = hostPort.lowercase()
+            return !(
+                IPV4.matches(host) || !host.contains('.') || host.endsWith(".local") ||
+                    host.endsWith(".ampr.org")                // HAMNET: bez szyfrowania
+                )
         }
     }
 }

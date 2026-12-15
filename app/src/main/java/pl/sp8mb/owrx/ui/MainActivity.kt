@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CellTower
 import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
@@ -45,6 +46,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -56,6 +58,7 @@ import pl.sp8mb.owrx.service.OwrxForegroundService
 import pl.sp8mb.owrx.session.OwrxSession
 import javax.inject.Inject
 import pl.sp8mb.owrx.ui.screens.AdminScreen
+import pl.sp8mb.owrx.ui.screens.CellScreen
 import pl.sp8mb.owrx.ui.screens.ReceiverScreen
 import pl.sp8mb.owrx.ui.screens.ScannerScreen
 import pl.sp8mb.owrx.ui.screens.ServerListScreen
@@ -122,6 +125,7 @@ private fun OwrxApp(onQuit: () -> Unit) {
         NavTab("receiver", "Odbiornik") { Icon(Icons.Default.Radio, null) },
         NavTab("scanner", "Skaner") { Icon(Icons.Default.Radar, null) },
         NavTab("tetra", "TETRA") { Icon(Icons.Default.GraphicEq, null) },
+        NavTab("cells", "Komórki") { Icon(Icons.Default.CellTower, null) },
         NavTab("map", "Mapa") { Icon(Icons.Default.Map, null) },
     )
     val backStack by navController.currentBackStackEntryAsState()
@@ -176,7 +180,7 @@ private fun OwrxApp(onQuit: () -> Unit) {
                                     }
                                 },
                                 icon = tab.icon,
-                                label = { Text(tab.label) },
+                                label = { Text(tab.label, maxLines = 1, fontSize = 10.sp) },
                             )
                         }
                     }
@@ -195,9 +199,18 @@ private fun OwrxApp(onQuit: () -> Unit) {
                     onAdmin = { id -> navController.navigate("admin/$id") },
                 )
             }
-            composable("receiver") { ReceiverScreen() }
+            composable("receiver") {
+                ReceiverScreen(onOpenCells = {
+                    navController.navigate("cells") {
+                        popUpTo("servers") { saveState = true }
+                        launchSingleTop = true
+                        restoreState = true
+                    }
+                })
+            }
             composable("scanner") { ScannerScreen() }
             composable("tetra") { TetraScreen() }
+            composable("cells") { CellScreen() }
             composable("map") { pl.sp8mb.owrx.ui.screens.MapScreen() }
             composable(
                 "admin/{serverId}",

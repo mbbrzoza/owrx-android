@@ -39,7 +39,9 @@ class OwrxSession @Inject constructor(
         data object Disconnected : ConnectionState()
         data class Connecting(val url: String) : ConnectionState()
         data class Connected(val url: String, val serverVersion: String) : ConnectionState()
-        data class Reconnecting(val url: String, val attempt: Int, val delayMs: Long) : ConnectionState()
+        data class Reconnecting(
+            val url: String, val attempt: Int, val delayMs: Long, val reason: String,
+        ) : ConnectionState()
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -130,7 +132,17 @@ class OwrxSession @Inject constructor(
     private val audioDecoder = AudioStreamDecoder()
     private val hdAudioDecoder = AudioStreamDecoder()
 
+    /** Pilnuje pary (webSocket, generation) — wołają ją wątki UI, OkHttp i ConnectivityManager. */
+    private val socketLock = Any()
+
+    @Volatile
     private var webSocket: WebSocket? = null
+
+    /** Numer bieżącego gniazda; callbacki gniazd ze starszym numerem są ignorowane. */
+    @Volatile
+    private var generation = 0
+
+    @Volatile
     private var shouldRun = false
     private var currentUrl: String? = null
     private var reconnectJob: Job? = null
@@ -161,10 +173,13 @@ class OwrxSession @Inject constructor(
     }
 
     fun disconnect() {
-        shouldRun = false
-        reconnectJob?.cancel()
-        webSocket?.close(1000, "bye")
-        webSocket = null
+        synchronized(socketLock) {
+            shouldRun = false
+            generation++
+            reconnectJob?.cancel()
+            webSocket?.close(1000, "bye")
+            webSocket = null
+        }
         audioPipeline.stop()
         _connectionState.value = ConnectionState.Disconnected
     }
@@ -280,38 +295,52 @@ class OwrxSession @Inject constructor(
         send(ClientCommand.dspParams(mapOf("nr_enabled" to enabled, "nr_threshold" to threshold)))
     }
 
-    /** Kicks the reconnect loop immediately (e.g. on network-available callback). */
+    /**
+     * Kicks the reconnect loop immediately (e.g. on network-available callback).
+     * Only while waiting for a retry: the callback fires right after registration, once per
+     * network (Wi-Fi, LTE, VPN), and must not tear down an attempt already in progress.
+     */
     fun kickReconnect() {
-        if (shouldRun && _connectionState.value !is ConnectionState.Connected) {
-            reconnectJob?.cancel()
+        if (shouldRun && _connectionState.value is ConnectionState.Reconnecting) {
             currentUrl?.let { openSocket(it) }
         }
     }
 
-    private fun openSocket(url: String) {
-        // kill any previous socket first — two live sockets would feed the
-        // shared decoders from two reader threads (observed AIOOBE race)
-        webSocket?.cancel()
+    private fun openSocket(url: String): Unit = synchronized(socketLock) {
+        if (!shouldRun) return@synchronized
+        reconnectJob?.cancel()
+        // Najpierw unieważnij stare gniazdo, potem je ubij: cancel() woła onFailure z innego
+        // wątku i gdyby stare wciąż było "bieżące", zaplanowałoby reconnect zabijający nowe
+        // połączenie — i tak w kółko.
+        val gen = ++generation
+        val old = webSocket
+        webSocket = null
+        old?.cancel()
         handshaken = false
+        lastRxAt.set(System.currentTimeMillis())
         _connectionState.value = ConnectionState.Connecting(url)
-        val request = Request.Builder().url(url).apply {
-            basicAuth?.let { header("Authorization", it) }
-        }.build()
-        webSocket = httpClient.newWebSocket(request, listener)
+        val request = try {
+            Request.Builder().url(url).apply {
+                basicAuth?.let { header("Authorization", it) }
+            }.build()
+        } catch (e: IllegalArgumentException) {
+            scheduleReconnect(gen, "niepoprawny adres: $url")
+            return@synchronized
+        }
+        webSocket = httpClient.newWebSocket(request, SocketListener(gen))
     }
 
-    /** True if this callback comes from the current socket; stale sockets are ignored. */
-    private fun isCurrent(ws: WebSocket) = ws === webSocket
+    private inner class SocketListener(private val gen: Int) : WebSocketListener() {
+        private fun isCurrent() = gen == generation
 
-    private val listener = object : WebSocketListener() {
         override fun onOpen(webSocket: WebSocket, response: Response) {
-            if (!isCurrent(webSocket)) return
+            if (!isCurrent()) return
             lastRxAt.set(System.currentTimeMillis())
             webSocket.send(ClientCommand.HANDSHAKE)
         }
 
         override fun onMessage(webSocket: WebSocket, text: String) {
-            if (!isCurrent(webSocket)) return
+            if (!isCurrent()) return
             lastRxAt.set(System.currentTimeMillis())
             if (!handshaken) {
                 if (text.startsWith("CLIENT DE SERVER")) {
@@ -330,7 +359,7 @@ class OwrxSession @Inject constructor(
         }
 
         override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
-            if (!isCurrent(webSocket)) return
+            if (!isCurrent()) return
             lastRxAt.set(System.currentTimeMillis())
             if (bytes.size < 1) return
             val payload = bytes.toByteArray()
@@ -347,15 +376,20 @@ class OwrxSession @Inject constructor(
             }
         }
 
+        // OkHttp woła onClosed dopiero, gdy klient też zamknie
+        override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+            webSocket.close(1000, null)
+        }
+
         override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-            if (!isCurrent(webSocket)) return
-            scheduleReconnect("closed: $code $reason")
+            if (!isCurrent()) return
+            scheduleReconnect(gen, "serwer zamknął połączenie ($code${if (reason.isEmpty()) "" else " $reason"})")
         }
 
         override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-            if (!isCurrent(webSocket)) return
+            if (!isCurrent()) return
             android.util.Log.w("OwrxSession", "ws failure", t)
-            scheduleReconnect("failure: ${t.message}")
+            scheduleReconnect(gen, describeFailure(t, response))
         }
     }
 
@@ -446,23 +480,34 @@ class OwrxSession @Inject constructor(
         webSocket?.send(text)
     }
 
-    private fun scheduleReconnect(reason: String) {
+    private fun describeFailure(t: Throwable, response: Response?): String = when {
+        response?.code == 401 -> "serwer wymaga loginu i hasła (401)"
+        response != null -> "pod tym adresem nie odpowiada OpenWebRX (HTTP ${response.code})"
+        t is java.net.UnknownHostException -> "nie znaleziono serwera (DNS)"
+        t is java.net.SocketTimeoutException -> "serwer nie odpowiada (timeout)"
+        t is javax.net.ssl.SSLException -> "błąd TLS — spróbuj adresu z http://"
+        t is java.net.ConnectException -> "nie można się połączyć z serwerem"
+        else -> t.message ?: t.javaClass.simpleName
+    }
+
+    private fun scheduleReconnect(gen: Int, reason: String): Unit = synchronized(socketLock) {
+        if (gen != generation) return@synchronized
         android.util.Log.w("OwrxSession", "connection lost: $reason")
         audioDecoder.reset()
         hdAudioDecoder.reset()
-        if (!shouldRun) {
+        val url = currentUrl
+        if (!shouldRun || url == null) {
             _connectionState.value = ConnectionState.Disconnected
-            return
+            return@synchronized
         }
-        val url = currentUrl ?: return
         reconnectAttempt++
         val delayMs = (1000L shl (reconnectAttempt - 1).coerceAtMost(5)).coerceAtMost(30_000L)
-        _connectionState.value = ConnectionState.Reconnecting(url, reconnectAttempt, delayMs)
+        _connectionState.value = ConnectionState.Reconnecting(url, reconnectAttempt, delayMs, reason)
         _log.tryEmit("Reconnect #$reconnectAttempt in ${delayMs}ms ($reason)")
         reconnectJob?.cancel()
         reconnectJob = scope.launch {
             delay(delayMs)
-            if (shouldRun) openSocket(url)
+            if (gen == generation) openSocket(url)
         }
     }
 
@@ -474,7 +519,9 @@ class OwrxSession @Inject constructor(
             while (shouldRun) {
                 delay(10_000)
                 val silentMs = System.currentTimeMillis() - lastRxAt.get()
-                if (_connectionState.value is ConnectionState.Connected && silentMs > 30_000) {
+                val state = _connectionState.value
+                val live = state is ConnectionState.Connected || state is ConnectionState.Connecting
+                if (live && silentMs > 30_000) {
                     _log.tryEmit("Watchdog: ${silentMs / 1000}s silence, forcing reconnect")
                     webSocket?.cancel()
                 }

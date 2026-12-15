@@ -55,13 +55,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.hilt.navigation.compose.hiltViewModel
+import pl.sp8mb.owrx.cell.CellTech
 import pl.sp8mb.owrx.data.prefs.Favorite
 import pl.sp8mb.owrx.session.OwrxSession
 import pl.sp8mb.owrx.ui.receiver.WaterfallView
 import pl.sp8mb.owrx.ui.vm.ReceiverViewModel
 
 @Composable
-fun ReceiverScreen(vm: ReceiverViewModel = hiltViewModel()) {
+fun ReceiverScreen(onOpenCells: () -> Unit = {}, vm: ReceiverViewModel = hiltViewModel()) {
     val state by vm.connectionState.collectAsState()
     val config by vm.radioConfig.collectAsState()
     val profiles by vm.profiles.collectAsState()
@@ -133,12 +134,12 @@ fun ReceiverScreen(vm: ReceiverViewModel = hiltViewModel()) {
                             is OwrxSession.ConnectionState.Connected ->
                                 "${currentMod.uppercase()} · ${profiles.firstOrNull { it.id == config.fullProfileId }?.name ?: config.profileId ?: ""}"
                             is OwrxSession.ConnectionState.Connecting -> "Łączenie…"
-                            is OwrxSession.ConnectionState.Reconnecting -> "Ponawianie #${s.attempt}…"
+                            is OwrxSession.ConnectionState.Reconnecting -> "Ponawianie #${s.attempt}: ${s.reason}"
                             else -> "Rozłączony"
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = if (state is OwrxSession.ConnectionState.Connected) Color(0xFF7CCB7C) else Color(0xFFE0A040),
-                        maxLines = 1,
+                        maxLines = if (state is OwrxSession.ConnectionState.Reconnecting) 3 else 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
@@ -198,6 +199,27 @@ fun ReceiverScreen(vm: ReceiverViewModel = hiltViewModel()) {
                         fontFamily = FontFamily.Monospace,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+
+            // ── LTE/GSM: skrót ostatniej komórki, tap = pełny panel ──
+            CellTech.entries.firstOrNull { it.mod == currentMod }?.let { tech ->
+                val cells by vm.cells.state(tech).collectAsState()
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(Color(0x224080E0))
+                        .clickable(onClick = onOpenCells)
+                        .padding(horizontal = 12.dp, vertical = 4.dp),
+                ) {
+                    cells.headline?.let {
+                        Text("📶 $it", style = MaterialTheme.typography.bodyMedium, fontFamily = FontFamily.Monospace)
+                    }
+                    Text(
+                        "${tech.name}: ${cells.status}  ›",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = logColor(cells.statusColor),
                     )
                 }
             }

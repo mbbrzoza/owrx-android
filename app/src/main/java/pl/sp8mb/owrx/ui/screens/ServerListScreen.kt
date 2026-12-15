@@ -134,7 +134,7 @@ private fun ServerEditDialog(
                 OutlinedTextField(
                     value = address,
                     onValueChange = { address = it },
-                    label = { Text("Adres (host, host:port lub ws[s]://…)") },
+                    label = { Text("Adres (np. http://host:8073)") },
                     singleLine = true,
                 )
                 OutlinedTextField(value = username, onValueChange = { username = it }, label = { Text("Login (opcjonalnie)") }, singleLine = true)

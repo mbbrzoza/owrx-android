@@ -184,6 +184,16 @@ fun TetraScreen(vm: TetraViewModel = hiltViewModel()) {
 }
 
 @Composable
+internal fun logColor(c: LogColor): Color = when (c) {
+    LogColor.GREEN -> Color(0xFF7CCB7C)
+    LogColor.YELLOW -> Color(0xFFE0C040)
+    LogColor.RED -> Color(0xFFFF6060)
+    LogColor.BLUE -> Color(0xFF64B5F6)
+    LogColor.GRAY -> Color.Gray
+    LogColor.NORMAL -> MaterialTheme.colorScheme.onSurface
+}
+
+@Composable
 private fun LogList(entries: List<LogEntry>) {
     LazyColumn(modifier = Modifier.fillMaxSize().padding(horizontal = 8.dp)) {
         items(entries) { e ->
@@ -198,14 +208,7 @@ private fun LogList(entries: List<LogEntry>) {
                     e.text,
                     style = MaterialTheme.typography.bodySmall,
                     fontFamily = FontFamily.Monospace,
-                    color = when (e.color) {
-                        LogColor.GREEN -> Color(0xFF7CCB7C)
-                        LogColor.YELLOW -> Color(0xFFE0C040)
-                        LogColor.RED -> Color(0xFFFF6060)
-                        LogColor.BLUE -> Color(0xFF64B5F6)
-                        LogColor.GRAY -> Color.Gray
-                        LogColor.NORMAL -> MaterialTheme.colorScheme.onSurface
-                    },
+                    color = logColor(e.color),
                 )
             }
         }

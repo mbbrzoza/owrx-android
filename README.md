@@ -67,6 +67,16 @@ sąsiedzi, log aktywności, aktywne SSI w 3 kategoriach (🟢 Real / 🔵 Adres 
 rejestracje MS, SDS, aktywność szyfrowana, zakładka DMO. W sieciach szyfrowanych
 (same aliasy ESI) lista SSI pokazuje stopkę „N ukryte — pokaż" do odsłonięcia.
 
+### Komórki LTE / GSM
+Panele identyfikacji komórek (wymagają trybów `lte`/`gsm` na serwerze — wtyczka
+[OpenWebRX-Tetra-Plugin](https://github.com/mbbrzoza/OpenWebRX-Tetra-Plugin)): włącz tryb,
+dotknij nośnej na wodospadzie, a zakładka **Komórki** pokaże:
+- **LTE** — PCI, PLMN/operator, Cell ID (eNB/sektor), TAC, kanał, SIB2, sąsiedzi LTE/UMTS/GSM.
+- **GSM** — BSIC, PLMN/operator, CI, LAC, dostęp, kanały, GPRS, sąsiedzi GSM/UMTS/LTE oraz
+  ocena anomalii (możliwy IMSI-catcher).
+- Historia znalezionych komórek — tap = dostrojenie (w razie potrzeby ze zmianą profilu).
+- Skrót ostatniej komórki także na ekranie odbiornika, nad wodospadem.
+
 ### Mapa
 Mapa OSM (OSMDroid) z dwóch źródeł: drugie połączenie WebSocket (`type=map`,
 agregat serwera) **oraz lokalnie zdekodowane ramki** (APRS/AIS… wyłuskane z
@@ -90,7 +100,7 @@ lista urządzeń, gain urządzenia (AGC/ręczny), tworzenie nowych profili.
 ```bash
 ./gradlew :app:assembleDebug      # debug APK
 ./gradlew :app:assembleRelease    # podpisany release (wymaga keystore.properties)
-./gradlew :app:testDebugUnitTest  # testy JVM (dekodery + skaner + TETRA)
+./gradlew :app:testDebugUnitTest  # testy JVM (dekodery, skaner, TETRA, komórki, połączenie)
 ```
 
 APK trafia do `app/build/outputs/apk/`. Podpisywanie release wymaga pliku
@@ -102,6 +112,17 @@ python3 tools/capture_fixtures.py ws://HOST:8073/ws/ 15
 ```
 
 **Wymagania:** Android 8.0+ (minSdk 26), JDK 17, Android SDK 35.
+
+## Adres serwera
+
+| Wpis | Połączenie |
+|---|---|
+| `http://host:8073`, `host:8073`, `ws://host:8073/ws/` | bez TLS |
+| `https://host`, `wss://host/ws/`, `host:443` | TLS |
+| `sdr.example.org` (sama domena) | TLS |
+| `192.168.1.5`, `nazwa.local`, `*.ampr.org` (HAMNET) bez portu | bez TLS, port 80 |
+
+Gdy połączenie się nie udaje, powód (DNS, timeout, TLS, login) widać pod częstotliwością.
 
 ## Architektura
 

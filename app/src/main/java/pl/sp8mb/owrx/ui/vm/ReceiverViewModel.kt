@@ -39,6 +39,7 @@ class ReceiverViewModel @Inject constructor(
     private val serverDao: pl.sp8mb.owrx.data.db.ServerDao,
     private val favoritesIO: pl.sp8mb.owrx.data.prefs.FavoritesIO,
     dvoice: pl.sp8mb.owrx.dvoice.DigitalVoiceRepository,
+    val cells: pl.sp8mb.owrx.cell.CellRepository,
 ) : ViewModel() {
 
     /** Transient toast text for favorite backup actions. */
