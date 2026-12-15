@@ -172,7 +172,13 @@ private fun OwrxApp(onQuit: () -> Unit) {
                         tabs.forEach { tab ->
                             NavigationBarItem(
                                 selected = currentRoute == tab.route,
-                                onClick = {
+                                onClick = onClick@{
+                                    // "servers" to korzeń: navigate + restoreState odtworzyłoby
+                                    // zapisany nad nim ekran zamiast pokazać listę
+                                    if (tab.route == "servers") {
+                                        navController.popBackStack("servers", inclusive = false)
+                                        return@onClick
+                                    }
                                     navController.navigate(tab.route) {
                                         popUpTo("servers") { saveState = true }
                                         launchSingleTop = true

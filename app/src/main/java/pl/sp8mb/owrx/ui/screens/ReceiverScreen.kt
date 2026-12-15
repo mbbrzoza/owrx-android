@@ -249,8 +249,13 @@ fun ReceiverScreen(onOpenCells: () -> Unit = {}, vm: ReceiverViewModel = hiltVie
                 horizontalArrangement = Arrangement.SpaceEvenly,
             ) {
                 listOf(-25000, -12500, -8333, 8333, 12500, 25000).forEach { step ->
-                    TextButton(onClick = { vm.tuneStep(step) }) {
+                    TextButton(
+                        onClick = { vm.tuneStep(step) },
+                        modifier = Modifier.weight(1f),
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp),
+                    ) {
                         Text(
+                            maxLines = 1,
                             text = (if (step > 0) "+" else "−") + "%.1fk".format(kotlin.math.abs(step) / 1000.0),
                             fontFamily = FontFamily.Monospace,
                         )
@@ -314,9 +319,12 @@ fun ReceiverScreen(onOpenCells: () -> Unit = {}, vm: ReceiverViewModel = hiltVie
             val muted by vm.muted.collectAsState()
             val gain by vm.gainState.collectAsState()
             val recState by vm.recorderState.collectAsState()
+            // telefon w pionie: pasek się nie mieści — przewijany, suwak o stałej szerokości
+            val narrow = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp < 600
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .then(if (narrow) Modifier.horizontalScroll(rememberScrollState()) else Modifier)
                     .padding(horizontal = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -359,7 +367,7 @@ fun ReceiverScreen(onOpenCells: () -> Unit = {}, vm: ReceiverViewModel = hiltVie
                     value = desired.squelchLevel ?: -150f,
                     onValueChange = { vm.setSquelch(it) },
                     valueRange = -150f..0f,
-                    modifier = Modifier.weight(1f),
+                    modifier = if (narrow) Modifier.width(110.dp) else Modifier.weight(1f),
                 )
                 Text(
                     "%.0f".format(desired.squelchLevel ?: -150f),
